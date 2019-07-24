@@ -3,23 +3,21 @@ package sdk
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io/ioutil"
 	"math/bits"
 	"mime/multipart"
 	"net/http"
 	"path/filepath"
+	"encoding/json"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/0chain/gosdk/core/common"
 	"github.com/0chain/gosdk/zboxcore/allocationchange"
 	"github.com/0chain/gosdk/zboxcore/blockchain"
-	"github.com/0chain/gosdk/zboxcore/client"
+	"github.com/0chain/gosdk/zboxcore/fileref"
 	. "github.com/0chain/gosdk/zboxcore/logger"
-	"github.com/0chain/gosdk/zboxcore/marker"
 	"github.com/0chain/gosdk/zboxcore/zboxutil"
 )
 
@@ -41,51 +39,18 @@ type deleteFormData struct {
 	Path         string `json:"filepath"`
 }
 
-func (req *DeleteRequest) deleteBlobberFile(blobber *blockchain.StorageNode, blobberIdx int, listResponse *fileMetaResponse) {
+func (req *DeleteRequest) deleteBlobberFile(blobber *blockchain.StorageNode, blobberIdx int, objectTree fileref.RefEntity) {
 	defer req.wg.Done()
 	path, _ := filepath.Split(req.remotefilepath)
 	if path != "/" {
 		path = strings.TrimRight(path, "/")
 	}
-
-	if listResponse == nil || listResponse.fileref == nil {
-		Logger.Error(blobber.Baseurl, req.remotefilepath, " File not found")
-		return
-	}
-	dt := &marker.DeleteToken{}
-	dt.FilePathHash = listResponse.fileref.PathHash
-	dt.FileRefHash = listResponse.fileref.Hash
-	dt.AllocationID = req.allocationID
-	dt.Size = listResponse.fileref.Size + listResponse.fileref.ThumbnailSize
-	dt.BlobberID = blobber.ID
-	dt.Timestamp = common.Now()
-	dt.ClientID = client.GetClientID()
-	err := dt.Sign()
-	if err != nil {
-		Logger.Error(blobber.Baseurl, " Signing delete token", err)
-		return
-	}
-	dtData, err := json.Marshal(dt)
-	if err != nil {
-		Logger.Error(blobber.Baseurl, " Creating json delete token", err)
-		return
-	}
+	
 	body := new(bytes.Buffer)
 	formWriter := multipart.NewWriter(body)
-	// formData := deleteFormData{
-	// 	ConnectionID: req.connectionID,
-	// 	Filename:     listResponse.fileref.Name,
-	// 	Path:         listResponse.fileref.Path,
-	// }
-	// var metaData []byte
-	// metaData, err = json.Marshal(formData)
-	// if err != nil {
-	// 	Logger.Error(blobber.Baseurl, " creating delete formdata", err)
-	// 	return
-	// }
-	//formWriter.WriteField("uploadMeta", string(metaData))
+
 	_ = formWriter.WriteField("connection_id", req.connectionID)
-	formWriter.WriteField("delete_token", string(dtData))
+	_ = formWriter.WriteField("path", req.remotefilepath)
 	formWriter.Close()
 	httpreq, err := zboxutil.NewDeleteRequest(blobber.Baseurl, req.allocationID, body)
 	if err != nil {
@@ -114,13 +79,67 @@ func (req *DeleteRequest) deleteBlobberFile(blobber *blockchain.StorageNode, blo
 	})
 }
 
-func (req *DeleteRequest) ProcessDelete() error {
-	listReq := &ListRequest{remotefilepath: req.remotefilepath, allocationID: req.allocationID, blobbers: req.blobbers, ctx: req.ctx}
-	var listResponses []*fileMetaResponse
-	req.listMask, _, listResponses = listReq.getFileConsensusFromBlobbers()
-	if req.listMask == 0 || len(listResponses) == 0 {
-		return fmt.Errorf("No minimum consensus for file meta data of file")
+func (req *DeleteRequest) getObjectTreeFromBlobber(blobber *blockchain.StorageNode) (fileref.RefEntity, error) {
+	httpreq, err := zboxutil.NewObjectTreeRequest(blobber.Baseurl, req.allocationID, req.remotefilepath)
+	if err != nil {
+		Logger.Error(blobber.Baseurl, "Error creating object tree request", err)
+		return nil, err
 	}
+	var lR ReferencePathResult
+	ctx, cncl := context.WithTimeout(req.ctx, (time.Second * 30))
+	err = zboxutil.HttpDo(ctx, cncl, httpreq, func(resp *http.Response, err error) error {
+		if err != nil {
+			Logger.Error("Object tree:", err)
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			Logger.Error("Object tree response : ", resp.StatusCode)
+		}
+		resp_body, err := ioutil.ReadAll(resp.Body)
+		if err != nil {
+			Logger.Error("Object tree: Resp", err)
+			return err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("Object tree error response: Status: %d - %s ", resp.StatusCode, string(resp_body))
+		} else {
+			Logger.Info("Object tree:", string(resp_body))
+			err = json.Unmarshal(resp_body, &lR)
+			if err != nil {
+				Logger.Error("Object tree json decode error: ", err)
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return lR.GetRefFromObjectTree(req.allocationID)
+}
+
+func (req *DeleteRequest) ProcessDelete() error {
+	numList := len(req.blobbers)
+	objectTreeRefs := make([]fileref.RefEntity,numList)
+	req.wg = &sync.WaitGroup{}
+	req.wg.Add(numList)
+	for i := 0; i < numList; i++ {
+		go func(blobberIdx int) {
+			defer req.wg.Done()
+			refEntity, err := req.getObjectTreeFromBlobber(req.blobbers[blobberIdx])
+			if err != nil {
+				Logger.Error(err.Error())
+				return
+			}
+			req.consensus++
+			req.listMask |= (1 << uint32(blobberIdx))
+			objectTreeRefs[blobberIdx] = refEntity
+		}(i)
+	}
+	req.wg.Wait()
+
 	req.deleteMask = uint32(0)
 	req.consensus = 0
 	numDeletes := bits.OnesCount32(req.listMask)
@@ -130,7 +149,7 @@ func (req *DeleteRequest) ProcessDelete() error {
 	c, pos := 0, 0
 	for i := req.listMask; i != 0; i &= ^(1 << uint32(pos)) {
 		pos = bits.TrailingZeros32(i)
-		go req.deleteBlobberFile(req.blobbers[pos], pos, listResponses[pos])
+		go req.deleteBlobberFile(req.blobbers[pos], pos, objectTreeRefs[pos])
 		//go obj.downloadBlobberBlock(&obj.blobbers[pos], pos, path, blockNum, rspCh, isPathHash, authTicket)
 		c++
 	}
@@ -151,10 +170,10 @@ func (req *DeleteRequest) ProcessDelete() error {
 		commitReq.allocationID = req.allocationID
 		commitReq.blobber = req.blobbers[pos]
 		newChange := &allocationchange.DeleteFileChange{}
-		newChange.File = listResponses[pos].fileref
-		newChange.NumBlocks = newChange.File.NumBlocks
+		newChange.ObjectTree = objectTreeRefs[pos]
+		newChange.NumBlocks = newChange.ObjectTree.GetNumBlocks()
 		newChange.Operation = allocationchange.DELETE_OPERATION
-		newChange.Size = newChange.File.Size
+		newChange.Size = newChange.ObjectTree.GetSize()
 		commitReq.changes = append(commitReq.changes, newChange)
 		commitReq.connectionID = req.connectionID
 		commitReq.wg = wg
@@ -178,7 +197,7 @@ func (req *DeleteRequest) ProcessDelete() error {
 	}
 
 	if !req.isConsensusOk() {
-		return fmt.Errorf("Upload failed: Commit consensus failed")
+		return fmt.Errorf("Delete failed: Commit consensus failed")
 	}
 	return nil
 }
