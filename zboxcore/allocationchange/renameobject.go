@@ -43,7 +43,7 @@ func (ch *RenameFileChange) ProcessChange(rootRef *fileref.Ref) error {
 		}
 	}
 	if idx < 0 {
-		return common.NewError("file_not_found", "File to update not found in blobber")
+		return common.NewError("file_not_found", "Object to rename not found in blobber")
 	}
 	dirRef.Children[idx] = ch.ObjectTree
 	// Logger.Info("Old name: " + dirRef.Children[idx].GetName())
