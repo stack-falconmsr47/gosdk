@@ -15,7 +15,7 @@ env:
   GITHUB_TOKEN: ${{ secrets.GOSDK }}
 
 jobs:        
-  zproxy:
+  zdns:
     name: Triggering 0dns Build
     runs-on: ubuntu-20.04
     
