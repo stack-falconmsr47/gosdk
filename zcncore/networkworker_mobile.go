@@ -3,43 +3,38 @@
 
 package zcncore
 
-// import (
-// 	"context"
-// 	"encoding/json"
-// 	"reflect"
-// 	"time"
+import (
+	"context"
+	"encoding/json"
 
-// 	"github.com/0chain/errors"
-// 	"github.com/0chain/gosdk/core/conf"
-// 	"github.com/0chain/gosdk/core/node"
-// 	"github.com/0chain/gosdk/core/util"
-// 	"go.uber.org/zap"
-// )
+	"github.com/0chain/gosdk/core/client"
+	"github.com/0chain/gosdk/core/conf"
+)
 
-// const NETWORK_ENDPOINT = "/network"
+const NETWORK_ENDPOINT = "/network"
 
-// var networkWorkerTimerInHours = 1
+var networkWorkerTimerInHours = 1
 
-// type Network struct {
-// 	net network
-// }
+type Network struct {
+	net network
+}
 
-// func NewNetwork() *Network {
-// 	return &Network{}
-// }
+func NewNetwork() *Network {
+	return &Network{}
+}
 
-// func (net *Network) AddMiner(miner string) {
-// 	net.net.Miners = append(net.net.Miners, miner)
-// }
+func (net *Network) AddMiner(miner string) {
+	net.net.Miners = append(net.net.Miners, miner)
+}
 
-// func (net *Network) AddSharder(sharder string) {
-// 	net.net.Sharders = append(net.net.Sharders, sharder)
-// }
+func (net *Network) AddSharder(sharder string) {
+	net.net.Sharders = append(net.net.Sharders, sharder)
+}
 
-// type network struct {
-// 	Miners   []string `json:"miners"`
-// 	Sharders []string `json:"sharders"`
-// }
+type network struct {
+	Miners   []string `json:"miners"`
+	Sharders []string `json:"sharders"`
+}
 
 // func updateNetworkDetailsWorker(ctx context.Context) {
 // 	ticker := time.NewTicker(time.Duration(networkWorkerTimerInHours) * time.Hour)
@@ -60,105 +55,92 @@ package zcncore
 // 	}
 // }
 
-// func UpdateNetworkDetails() error {
-// 	networkDetails, err := GetNetworkDetails()
-// 	if err != nil {
-// 		logging.Error("Failed to update network details ", zap.Error(err))
-// 		return err
-// 	}
+//Deprecated: Get client.Node instance to check whether network update is required and update network accordingly
+func UpdateNetworkDetails() error {
+	nodeClient, err := client.GetNode()
+	if err != nil {
+		return err
+	}
+	shouldUpdate, network, err := nodeClient.ShouldUpdateNetwork()
+	if err != nil {
+		logging.Error("error on ShouldUpdateNetwork check: ", err)
+		return err
+	}
+	if shouldUpdate {
+		logging.Info("Updating network")
+		if err = nodeClient.UpdateNetwork(network); err != nil {
+			logging.Error("error on updating network: ", err)
+			return err
+		}
+		logging.Info("network updated successfully")
+	}
+	return nil
+}
 
-// 	shouldUpdate := UpdateRequired(networkDetails)
-// 	if shouldUpdate {
-// 		_config.isConfigured = false
-// 		_config.chain.Miners = networkDetails.net.Miners
-// 		_config.chain.Sharders = networkDetails.net.Sharders
-// 		consensus := _config.chain.SharderConsensous
-// 		if consensus < conf.DefaultSharderConsensous {
-// 			consensus = conf.DefaultSharderConsensous
-// 		}
-// 		if len(networkDetails.net.Sharders) < consensus {
-// 			consensus = len(networkDetails.net.Sharders)
-// 		}
+//Deprecated: Get client.Node instance to check whether network update is required 
+func UpdateRequired(networkDetails *Network) bool {
+	nodeClient, err := client.GetNode()
+	if err != nil {
+		panic(err)
+	}
+	shouldUpdate, _, err := nodeClient.ShouldUpdateNetwork()
+	if err != nil {
+		logging.Error("error on ShouldUpdateNetwork check: ", err)
+		panic(err)
+	}
+	return shouldUpdate
+}
 
-// 		Sharders = node.NewHolder(networkDetails.net.Sharders, consensus)
-// 		node.InitCache(Sharders)
-// 		conf.InitChainNetwork(&conf.Network{
-// 			Sharders: networkDetails.net.Sharders,
-// 			Miners:   networkDetails.net.Miners,
-// 		})
-// 		_config.isConfigured = true
-// 	}
-// 	return nil
-// }
+//Deprecated: Use client.GetNetwork() function
+func GetNetworkDetails() (*Network, error) {
+	cfg, err := conf.GetClientConfig()
+	if err != nil {
+		return nil, err
+	}
+	network, err := client.GetNetwork(context.Background(), cfg.BlockWorker)
+	if err != nil {
+		return nil, err
+	}
+	n := NewNetwork()
+	n.net.Miners = network.Miners()
+	n.net.Sharders = network.Sharders()
+	return n, nil
+}
 
-// func UpdateRequired(networkDetails *Network) bool {
-// 	miners := _config.chain.Miners
-// 	sharders := _config.chain.Sharders
-// 	if len(miners) == 0 || len(sharders) == 0 {
-// 		return true
-// 	}
+//Deprecated: Use client.Node instance to get its network details
+func GetNetwork() *Network {
+	nodeClient, err := client.GetNode()
+	if err != nil {
+		panic(err)
+	}
+	n := NewNetwork()
+	n.net.Miners = nodeClient.Network().Miners()
+	n.net.Sharders = nodeClient.Network().Sharders()
+	return n
+}
 
-// 	minerSame := reflect.DeepEqual(miners, networkDetails.net.Miners)
-// 	sharderSame := reflect.DeepEqual(sharders, networkDetails.net.Sharders)
+//Deprecated: Use client.Node instance UpdateNetwork() method 
+func SetNetwork(miners []string, sharders []string) {
+	nodeClient, err := client.GetNode()
+	if err != nil {
+		panic(err)
+	}
+	network, err := conf.NewNetwork(miners, sharders)
+	if err != nil {
+		panic(err)
+	}
+	err = nodeClient.UpdateNetwork(network)
+	if err != nil {
+		logging.Error("error updating network: ", err)
+		panic(err)
+	}
+	logging.Info("network updated successfully")
+}
 
-// 	if minerSame && sharderSame {
-// 		return false
-// 	}
-// 	return true
-// }
 
-// func GetNetworkDetails() (*Network, error) {
-// 	req, err := util.NewHTTPGetRequest(_config.chain.BlockWorker + NETWORK_ENDPOINT)
-// 	if err != nil {
-// 		return nil, errors.New("get_network_details_error", "Unable to create new http request with error "+err.Error())
-// 	}
-
-// 	res, err := req.Get()
-// 	if err != nil {
-// 		return nil, errors.New("get_network_details_error", "Unable to get http request with error "+err.Error())
-// 	}
-
-// 	var networkResponse network
-// 	err = json.Unmarshal([]byte(res.Body), &networkResponse)
-// 	if err != nil {
-// 		return nil, errors.Wrap(err, "Error unmarshaling response :")
-// 	}
-// 	return &Network{net: networkResponse}, nil
-// }
-
-// func GetNetwork() *Network {
-// 	return &Network{
-// 		net: network{
-// 			Miners:   _config.chain.Miners,
-// 			Sharders: _config.chain.Sharders,
-// 		},
-// 	}
-// }
-
-// func SetNetwork(net *Network) {
-// 	_config.chain.Miners = net.net.Miners
-// 	_config.chain.Sharders = net.net.Sharders
-
-// 	consensus := _config.chain.SharderConsensous
-// 	if consensus < conf.DefaultSharderConsensous {
-// 		consensus = conf.DefaultSharderConsensous
-// 	}
-// 	if len(net.net.Sharders) < consensus {
-// 		consensus = len(net.net.Sharders)
-// 	}
-
-// 	Sharders = node.NewHolder(_config.chain.Sharders, consensus)
-
-// 	node.InitCache(Sharders)
-
-// 	conf.InitChainNetwork(&conf.Network{
-// 		Miners:   net.net.Miners,
-// 		Sharders: net.net.Sharders,
-// 	})
-// }
-
-// func GetNetworkJSON() string {
-// 	network := GetNetwork()
-// 	networkBytes, _ := json.Marshal(network)
-// 	return string(networkBytes)
-// }
+//Deprecated: Use client.GetNetwork() function 
+func GetNetworkJSON() string {
+	network := GetNetwork()
+	networkBytes, _ := json.Marshal(network)
+	return string(networkBytes)
+}
